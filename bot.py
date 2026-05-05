@@ -446,9 +446,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         elif rtype == "series":
-            series_name  = parsed.get("series_name", "")
-            search_query = parsed.get("search_query", series_name)
-            title_base   = parsed.get("title", series_name)
+            series_name  = parsed_item.get("series_name", "")
+            search_query = parsed_item.get("search_query", series_name)
+            title_base   = parsed_item.get("title", series_name)
 
             await msg.edit_text(f"🔍 Ищу даты выхода {series_name}...")
 

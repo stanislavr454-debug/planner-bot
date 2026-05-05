@@ -182,13 +182,19 @@ def parse_reminder_request(text: str) -> dict:
 
 Разбери запрос пользователя и верни JSON (только JSON, без пояснений):
 
-Для разового напоминания:
+Если ОДНО напоминание:
 {{"type": "single", "title": "описание события", "datetime": "YYYY-MM-DD HH:MM"}}
 
-Для напоминания о сериале/событии с поиском дат:
-{{"type": "series", "title": "описание", "series_name": "название сериала", "search_query": "запрос для поиска дат выхода на русском"}}
+Если НЕСКОЛЬКО напоминаний в одном сообщении — верни МАССИВ:
+[
+  {{"type": "single", "title": "описание 1", "datetime": "YYYY-MM-DD HH:MM"}},
+  {{"type": "single", "title": "описание 2", "datetime": "YYYY-MM-DD HH:MM"}}
+]
 
-Для просмотра напоминаний:
+Для напоминания о сериале:
+{{"type": "series", "title": "описание", "series_name": "название", "search_query": "запрос для поиска"}}
+
+Для просмотра:
 {{"type": "list"}}
 
 Для удаления:
@@ -196,6 +202,7 @@ def parse_reminder_request(text: str) -> dict:
 
 Правила для дат:
 - "завтра в 15:00" → завтрашняя дата 15:00
+- "через 15 минут" → текущее время + 15 минут
 - "через 2 часа" → текущее время + 2 часа
 - "16 мая в 16:00" → ближайшее 16 мая 16:00
 - "в следующую пятницу" → ближайшая пятница
@@ -208,9 +215,12 @@ def parse_reminder_request(text: str) -> dict:
 
     try:
         import json
-        # Убираем возможные markdown теги
         clean = result.strip().strip("```json").strip("```").strip()
-        return json.loads(clean)
+        parsed = json.loads(clean)
+        # LLM иногда возвращает список — берём первый элемент
+        if isinstance(parsed, list):
+            parsed = parsed[0] if parsed else {"type": "unknown"}
+        return parsed
     except Exception as e:
         logger.error(f"Parse error: {e}, result: {result}")
         return {"type": "unknown"}
@@ -353,6 +363,33 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("✅ Напоминание удалено.")
 
 
+async def process_single_reminder(uid: int, parsed: dict, update: Update) -> str:
+    """Обрабатываем одно напоминание и возвращаем текст результата."""
+    rtype = parsed.get("type", "unknown")
+    if rtype != "single":
+        return ""
+    title  = parsed.get("title", "событие")
+    dt_str = parsed.get("datetime")
+    if not dt_str:
+        return f"Не понял дату для: {title}"
+    try:
+        remind_at = datetime.fromisoformat(dt_str).replace(tzinfo=TZ)
+        now = datetime.now(TZ)
+        if remind_at < now:
+            return f"Дата уже прошла: {title}"
+        add_reminder(uid, title, remind_at)
+        diff = remind_at - now
+        if diff.total_seconds() > 86400:
+            notify = "напомню за 24ч и за 2ч"
+        elif diff.total_seconds() > 7200:
+            notify = "напомню за 2ч"
+        else:
+            notify = "напомню вовремя"
+        return f"✅ {title} — {remind_at.strftime('%d.%m в %H:%M')} ({notify})"
+    except Exception as e:
+        return f"Ошибка: {e}"
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid  = update.effective_user.id
     text = update.message.text.strip()
@@ -361,7 +398,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         parsed = parse_reminder_request(text)
-        rtype  = parsed.get("type", "unknown")
+        # Если вернулся список — обрабатываем каждое
+        if isinstance(parsed, list):
+            results_text = ""
+            for item in parsed:
+                r = await process_single_reminder(uid, item, update)
+                results_text += r + "\n"
+            await msg.edit_text(results_text.strip())
+            return
+
+        rtype = parsed.get("type", "unknown")
 
         if rtype == "list":
             await msg.delete()

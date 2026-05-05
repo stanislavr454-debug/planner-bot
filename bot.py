@@ -113,6 +113,22 @@ def mark_notified(reminder_id: int, field: str):
     with db() as conn:
         conn.execute(f"UPDATE reminders SET {field} = 1 WHERE id = ?",
                      (reminder_id,))
+        # Если это финальное уведомление — удаляем запись
+        if field == "notified":
+            conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+
+
+def cleanup_old_reminders():
+    """Удаляем напоминания старше года и уже выполненные."""
+    with db() as conn:
+        conn.execute("""
+            DELETE FROM reminders
+            WHERE notified = 1
+               OR (expires_at IS NOT NULL AND expires_at < datetime('now'))
+        """)
+        deleted = conn.execute("SELECT changes()").fetchone()[0]
+        if deleted:
+            logger.info(f"Cleanup: удалено {deleted} старых напоминаний")
 
 
 # ═══════════════════════════════════════════════════════
@@ -532,6 +548,8 @@ async def post_init(application):
     global bot_app
     bot_app = application
     scheduler.add_job(check_reminders, "interval", minutes=5)
+    # Чистка раз в день в 3:00
+    scheduler.add_job(cleanup_old_reminders, "cron", hour=3, minute=0)
     scheduler.start()
     logger.info("Планировщик запущен — проверка каждые 5 минут")
 

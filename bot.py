@@ -33,6 +33,33 @@ GROQ_API_KEY   = os.getenv("GROQ_API_KEY", "").strip()
 GROQ_API_KEY_2 = os.getenv("GROQ_API_KEY_2", "").strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
 
+# ── Выбор модели Groq ──────────────────────────────────────────────────────
+# Groq периодически снимает модели с обслуживания (так умерла llama-3.3-70b-versatile).
+# Берём первую живую из списка; переменная окружения GROQ_MODEL перекрывает выбор.
+GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+
+
+def _resolve_groq_model() -> str:
+    forced = os.getenv("GROQ_MODEL", "").strip()
+    if forced:
+        return forced
+    try:
+        r = requests.get("https://api.groq.com/openai/v1/models",
+                         headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                         timeout=10)
+        if r.status_code == 200:
+            available = {m["id"] for m in r.json().get("data", [])}
+            for name in GROQ_MODELS:
+                if name in available:
+                    return name
+    except Exception:
+        pass
+    return GROQ_MODELS[0]
+
+
+GROQ_MODEL = _resolve_groq_model()
+logger.info(f"Модель Groq: {GROQ_MODEL}")
+
 # Часовой пояс (Москва)
 TZ = ZoneInfo("Europe/Moscow")
 DB_PATH = "planner.db"
@@ -137,7 +164,7 @@ def cleanup_old_reminders():
 def llm_call(system: str, user: str, temperature: float = 0.2) -> str:
     def _call(key):
         return ChatGroq(
-            model="llama-3.3-70b-versatile",
+            model=GROQ_MODEL,
             temperature=temperature,
             api_key=key,
         ).invoke([SystemMessage(content=system), HumanMessage(content=user)]).content
